@@ -230,6 +230,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [stationConfig, setStationConfig] = useState<StationConfig>(DEFAULT_STATION_CONFIG);
+  const [hasCloudConfig, setHasCloudConfig] = useState(false);
   const [firestoreSchedules, setFirestoreSchedules] = useState<Schedule[]>([]);
   const [firestoreTracks, setFirestoreTracks] = useState<Track[]>([]);
   const [localRotationIds, setLocalRotationIds] = useState<string[] | null>(() => {
@@ -281,6 +282,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const playedTrackInSlotRef = useRef<string | null>(null);
   const autoplayBlockedRef = useRef<boolean>(false);
   autoplayBlockedRef.current = autoplayBlocked;
+  const autoSeededRef = useRef<boolean>(false);
 
   useEffect(() => {
     const syncClock = () => setNow(new Date());
@@ -350,11 +352,13 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       doc(db, 'stationConfig', 'main'),
       (snap) => {
         if (snap.exists()) {
+          setHasCloudConfig(true);
           setStationConfig({
             ...DEFAULT_STATION_CONFIG,
             ...(snap.data() as Partial<StationConfig>),
           });
         } else {
+          setHasCloudConfig(false);
           setStationConfig(DEFAULT_STATION_CONFIG);
         }
         markLoaded('config');
@@ -929,17 +933,32 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
     const dur = Math.max(10, currentMedia.durationSec || 180);
-    const id = window.setInterval(() => {
-      setTrackElapsedSec((prev) => {
-        const next = prev + 1;
-        if (next >= dur) {
-          handleMediaEndedRef.current();
-          return 0;
-        }
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
+    const startedAtMs = Date.now();
+    let finished = false;
+
+    const tick = () => {
+      if (finished) return;
+      const elapsed = Math.floor((Date.now() - startedAtMs) / 1000);
+      if (elapsed >= dur) {
+        finished = true;
+        setTrackElapsedSec(0);
+        handleMediaEndedRef.current();
+      } else {
+        setTrackElapsedSec(elapsed);
+      }
+    };
+
+    const id = window.setInterval(tick, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [
     audioArmed,
     onAirReason,
@@ -1415,6 +1434,25 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       handleFirestoreError(err, OperationType.WRITE, 'starter_seed_batch');
     }
   }, [user, isAdmin]);
+
+  // Auto-connect and initialize Cloud database once on first Admin login when empty
+  useEffect(() => {
+    if (
+      !dataLoaded ||
+      !user ||
+      !isAdmin ||
+      hasCloudConfig ||
+      hasCloudSchedules ||
+      hasCloudTracks ||
+      autoSeededRef.current
+    ) {
+      return;
+    }
+    autoSeededRef.current = true;
+    void seedStarterStation().catch(() => {
+      autoSeededRef.current = false;
+    });
+  }, [dataLoaded, user, isAdmin, hasCloudConfig, hasCloudSchedules, hasCloudTracks, seedStarterStation]);
 
   const saveSchedule = useCallback(
     async (

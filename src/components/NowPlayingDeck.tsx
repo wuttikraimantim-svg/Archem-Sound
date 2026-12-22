@@ -13,7 +13,6 @@ import { useStation } from '../context/StationContext';
 import { formatCountdown } from '../lib/scheduler';
 import { COVER_IMAGES, formatDuration } from '../types';
 import { AudioSpectrumCanvas } from './AudioSpectrumCanvas';
-import { YouTubePlayer } from './YouTubePlayer';
 
 export const NowPlayingDeck: React.FC = () => {
   const {
@@ -21,7 +20,6 @@ export const NowPlayingDeck: React.FC = () => {
     onAirReason,
     systemActive,
     autoplayBlocked,
-    playbackRetryTick,
     volume,
     muted,
     activeSlot,
@@ -32,12 +30,10 @@ export const NowPlayingDeck: React.FC = () => {
     enableSystem,
     disableSystem,
     unlockAudioNow,
-    setAutoplayBlocked,
     setVolume,
     toggleMute,
     startLocalPreview,
     stopLocalPreview,
-    handleMediaEnded,
     skipToNextInQueue,
     stationConfig,
   } = useStation();
@@ -105,19 +101,18 @@ export const NowPlayingDeck: React.FC = () => {
         <div className="flex flex-col sm:flex-row gap-6">
           {/* Artwork / Live YouTube Stage */}
           <div className="w-full sm:w-52 shrink-0">
-            <div className="aspect-square rounded-xl overflow-hidden bg-zinc-950 relative border border-zinc-700">
+            <div
+              id="live-youtube-slot"
+              className="aspect-square rounded-xl overflow-hidden bg-zinc-950 relative border border-zinc-700"
+            >
               {isOnAir &&
               (systemActive || onAirReason === 'local_preview') &&
               currentMedia.sourceType === 'youtube' &&
               currentMedia.sourceValue ? (
-                <YouTubePlayer
-                  videoId={currentMedia.sourceValue}
-                  volume={volume}
-                  muted={muted}
-                  onEnded={handleMediaEnded}
-                  retryTrigger={playbackRetryTick}
-                  onAutoplayBlocked={setAutoplayBlocked}
-                />
+                <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-500 text-xs gap-2">
+                  <Radio className="w-5 h-5 text-rose-400 animate-pulse" />
+                  <span>กำลังเล่นวิดีโอต่อเนื่อง</span>
+                </div>
               ) : (
                 <>
                   <img

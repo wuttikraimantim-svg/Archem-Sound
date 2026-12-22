@@ -34,7 +34,7 @@ function StationShell() {
         {activeTab === 'admin' && <AdminDashboard />}
       </main>
 
-      {activeTab !== 'live' && <MiniPreviewPlayer />}
+      <MiniPreviewPlayer activeTab={activeTab} />
     </div>
   );
 }

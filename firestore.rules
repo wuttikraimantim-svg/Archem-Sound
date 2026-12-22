@@ -1,0 +1,312 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-Deny All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'wuttikrai.mantim@archem.inc';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'title', 'days', 'startTime', 'endTime',
+          'playlistMode', 'trackId', 'enabled',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'title', 'days', 'startTime', 'endTime',
+          'playlistMode', 'trackId', 'enabled',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.days is list && data.days.size() >= 1 && data.days.size() <= 7
+        && data.days[0] is int && data.days.hasOnly([0, 1, 2, 3, 4, 5, 6])
+        && data.startTime is string && data.startTime.size() == 5
+        && data.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.endTime is string && data.endTime.size() == 5
+        && data.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.endTime > data.startTime
+        && data.playlistMode is string && data.playlistMode.size() <= 20
+        && data.playlistMode in ['requests_first', 'library_only', 'specific_track']
+        && data.trackId is string && data.trackId.size() <= 128
+        && data.trackId.matches('^([a-zA-Z0-9_\\-]+)?$')
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTrack(data) {
+      return data.keys().hasAll([
+          'title', 'artist', 'sourceType', 'sourceValue',
+          'durationSec', 'coverKey', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'title', 'artist', 'sourceType', 'sourceValue',
+          'durationSec', 'coverKey', 'sortOrder', 'playCount', 'lastPlayedAt',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && data.title is string && data.title.size() <= 120
+        && data.artist is string && data.artist.size() <= 80
+        && data.sourceType is string && data.sourceType.size() <= 20
+        && data.sourceType in ['studio_synth', 'youtube', 'audio_url']
+        && data.sourceValue is string && data.sourceValue.size() >= 1 && data.sourceValue.size() <= 500
+        && data.durationSec is number && data.durationSec >= 10 && data.durationSec <= 7200
+        && data.coverKey is string && data.coverKey.size() <= 20
+        && data.coverKey in ['morning', 'afternoon', 'lounge']
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000))
+        && (!('playCount' in data) || (data.playCount is number && data.playCount >= 0 && data.playCount <= 1000000))
+        && (!('lastPlayedAt' in data) || data.lastPlayedAt == null || data.lastPlayedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSongRequest(data) {
+      return data.keys().hasAll([
+          'requesterName', 'department', 'songTitle', 'artist',
+          'youtubeId', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requesterName', 'department', 'songTitle', 'artist',
+          'youtubeId', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 40
+        && data.department is string && data.department.size() <= 40
+        && data.songTitle is string && data.songTitle.size() <= 100
+        && data.artist is string && data.artist.size() <= 80
+        && data.youtubeId is string && data.youtubeId.size() <= 20
+        && data.youtubeId.matches('^([a-zA-Z0-9_\\-]{11})?$')
+        && data.message is string && data.message.size() <= 200
+        && (data.songTitle.size() > 0 || data.youtubeId.size() > 0 || data.message.size() > 0)
+        && data.status is string && data.status.size() <= 16
+        && data.status in ['pending', 'queued', 'playing', 'played', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStationConfig(data) {
+      return data.keys().hasAll([
+          'stationName', 'autoScheduleEnabled', 'manualOverride',
+          'activeTrackId', 'activeRequestId', 'activeTrackTitle', 'activeTrackArtist',
+          'activeSourceType', 'activeSourceValue', 'activeCoverKey',
+          'defaultVolume', 'announcement', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'stationName', 'autoScheduleEnabled', 'manualOverride',
+          'activeTrackId', 'activeRequestId', 'activeTrackTitle', 'activeTrackArtist',
+          'activeSourceType', 'activeSourceValue', 'activeCoverKey',
+          'defaultVolume', 'announcement', 'updatedAt', 'updatedBy'
+        ])
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 60
+        && data.autoScheduleEnabled is bool
+        && data.manualOverride is string && data.manualOverride.size() <= 16
+        && data.manualOverride in ['auto', 'force_play', 'force_stop']
+        && data.activeTrackId is string && data.activeTrackId.size() <= 128
+        && data.activeTrackId.matches('^([a-zA-Z0-9_\\-]+)?$')
+        && data.activeRequestId is string && data.activeRequestId.size() <= 128
+        && data.activeRequestId.matches('^([a-zA-Z0-9_\\-]+)?$')
+        && data.activeTrackTitle is string && data.activeTrackTitle.size() <= 120
+        && data.activeTrackArtist is string && data.activeTrackArtist.size() <= 80
+        && data.activeSourceType is string && data.activeSourceType.size() <= 20
+        && data.activeSourceType in ['studio_synth', 'youtube', 'audio_url', 'none']
+        && data.activeSourceValue is string && data.activeSourceValue.size() <= 500
+        && data.activeCoverKey is string && data.activeCoverKey.size() <= 20
+        && data.activeCoverKey in ['morning', 'afternoon', 'lounge']
+        && data.defaultVolume is number && data.defaultVolume >= 0 && data.defaultVolume <= 100
+        && data.announcement is string && data.announcement.size() <= 200
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['role', 'displayName', 'addedAt', 'addedBy'])
+        && data.keys().hasOnly(['role', 'displayName', 'addedAt', 'addedBy'])
+        && data.role is string && data.role == 'admin' && data.role.size() <= 10
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.addedAt is timestamp
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128
+        && data.addedBy.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId);
+      allow list: if request.query.limit != null && request.query.limit <= 100;
+
+      allow create: if isSignedIn()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(scheduleId)
+        && isValidSchedule(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'days', 'startTime', 'endTime', 'playlistMode', 'trackId', 'enabled', 'updatedAt'
+          ])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(scheduleId)
+        && isAdmin();
+    }
+
+    match /tracks/{trackId} {
+      allow get: if isValidId(trackId);
+      allow list: if request.query.limit != null && request.query.limit <= 100;
+
+      allow create: if isSignedIn()
+        && isValidId(trackId)
+        && isValidTrack(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(trackId)
+        && isValidTrack(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'artist', 'sourceType', 'sourceValue', 'durationSec', 'coverKey',
+            'sortOrder', 'playCount', 'lastPlayedAt', 'updatedAt'
+          ])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'playCount', 'lastPlayedAt', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(trackId)
+        && isAdmin();
+    }
+
+    match /songRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if request.query.limit != null && request.query.limit <= 100;
+
+      allow create: if isValidId(requestId)
+        && isValidSongRequest(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidSongRequest(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().requesterName == existing().requesterName
+        && incoming().songTitle == existing().songTitle
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(requestId)
+        && isAdmin();
+    }
+
+    match /stationConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && configId == 'main'
+        && isValidStationConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && configId == 'main'
+        && isValidStationConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'stationName', 'autoScheduleEnabled', 'manualOverride',
+            'activeTrackId', 'activeRequestId', 'activeTrackTitle', 'activeTrackArtist',
+            'activeSourceType', 'activeSourceValue', 'activeCoverKey',
+            'defaultVolume', 'announcement', 'updatedAt', 'updatedBy'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser()
+        && isValidId(adminId)
+        && (request.auth.uid == adminId || isAdmin());
+      allow list: if isVerifiedUser()
+        && request.query.limit != null && request.query.limit <= 100
+        && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(adminId)
+        && isValidAdminMember(incoming())
+        && incoming().addedBy == request.auth.uid
+        && incoming().addedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(adminId)
+        && isValidAdminMember(incoming())
+        && incoming().addedAt == existing().addedAt
+        && incoming().addedBy == existing().addedBy
+        && (
+          isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(adminId)
+        && isAdmin();
+    }
+  }
+}

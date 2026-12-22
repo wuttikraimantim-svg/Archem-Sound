@@ -1,0 +1,6 @@
+{
+  "name": "TempoCast — ระบบเปิดเพลงอัตโนมัติตามตารางเวลา",
+  "description": "ระบบจัดการเปิดเพลงอัตโนมัติตามช่วงเวลาออนไลน์ พร้อมแดชบอร์ด Admin และช่องแชทขอเพลงแบบเรียลไทม์โดยไม่ต้องเข้าสู่ระบบ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

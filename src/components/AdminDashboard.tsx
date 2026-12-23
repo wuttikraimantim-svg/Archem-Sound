@@ -18,6 +18,7 @@ import {
   Power,
   Radio,
   Save,
+  Search,
   ShieldAlert,
   ShieldCheck,
   SkipForward,
@@ -29,6 +30,8 @@ import {
 } from 'lucide-react';
 import { useStation } from '../context/StationContext';
 import { WeeklyScheduleView } from './WeeklyScheduleView';
+import { Mp3ConverterPanel } from './Mp3ConverterPanel';
+import { isLocalMp3Uri } from '../lib/localMp3Store';
 import { findOverlappingSchedule, timeToMinutes } from '../lib/scheduler';
 import {
   ACTIVE_QUEUE_SIZE,
@@ -89,6 +92,7 @@ export const AdminDashboard: React.FC = () => {
     skipToNextInQueue,
     deleteRequest,
     updateStationSettings,
+    getTrackPreloadStatus,
   } = useStation();
 
   const [adminSection, setAdminSection] = useState<'station' | 'schedule'>('station');
@@ -111,6 +115,7 @@ export const AdminDashboard: React.FC = () => {
   const [trackTitle, setTrackTitle] = useState('');
   const [trackArtist, setTrackArtist] = useState('');
   const [trackSourceType, setTrackSourceType] = useState<TrackSourceType>('youtube');
+  const [trackSourceMode, setTrackSourceMode] = useState<TrackSourceType | 'local_mp3'>('youtube');
   const [trackSourceValue, setTrackSourceValue] = useState('');
   const [trackCover, setTrackCover] = useState<CoverKey>('morning');
   const [trackDuration, setTrackDuration] = useState(210);
@@ -275,6 +280,9 @@ export const AdminDashboard: React.FC = () => {
     setTrackTitle(t.title);
     setTrackArtist(t.artist);
     setTrackSourceType(t.sourceType);
+    setTrackSourceMode(
+      t.sourceType === 'audio_url' && isLocalMp3Uri(t.sourceValue) ? 'local_mp3' : t.sourceType
+    );
     setTrackSourceValue(
       t.sourceType === 'youtube' ? `https://youtu.be/${t.sourceValue}` : t.sourceValue
     );
@@ -289,6 +297,7 @@ export const AdminDashboard: React.FC = () => {
     setTrackTitle('');
     setTrackArtist('');
     setTrackSourceType('youtube');
+    setTrackSourceMode('youtube');
     setTrackSourceValue('');
     setTrackCover('morning');
     setTrackDuration(210);
@@ -299,12 +308,16 @@ export const AdminDashboard: React.FC = () => {
     e.preventDefault();
     setTrackError(null);
     setTrackFeedback(null);
+    if (trackSourceMode === 'local_mp3' && !isLocalMp3Uri(trackSourceValue)) {
+      setTrackError('กรุณาเลือกไฟล์เสียงและรอให้ระบบแปลงเป็น MP3 เสร็จก่อนกดบันทึก');
+      return;
+    }
     setTrackSaving(true);
     try {
       const payload = {
         title: trackTitle,
         artist: trackArtist,
-        sourceType: trackSourceType,
+        sourceType: trackSourceMode === 'local_mp3' ? ('audio_url' as const) : trackSourceType,
         sourceValue: trackSourceValue,
         durationSec: trackDuration,
         coverKey: trackCover,
@@ -389,7 +402,7 @@ export const AdminDashboard: React.FC = () => {
         durationSec: reqDraft.durationSec,
       });
       setEditingRequestId(null);
-      setReqFeedback('เพิ่มเพลงที่แก้ไขแล้วเข้าคิวรอเรียบร้อย สามารถเลือกขึ้นคิวเปิดได้ด้านล่าง');
+      setReqFeedback('เพิ่มเพลงเข้าคิวรอและลบรายการคำขอออกเรียบร้อยแล้ว');
       window.setTimeout(() => setReqFeedback(null), 3500);
     } catch (err) {
       setReqError(err instanceof Error ? err.message : 'ไม่สามารถเพิ่มเพลงเข้าคิวรอได้');
@@ -610,9 +623,21 @@ export const AdminDashboard: React.FC = () => {
                   <span>เพลงที่ผู้ใช้งานส่งเข้ามา ({pendingRequests.length} รอตรวจสอบ)</span>
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Admin สามารถแก้ไขชื่อเพลง/ลิงก์ก่อนเพิ่มเข้าคิวรอ จากนั้นค่อยเลือกเข้าคิวเปิดจริง
+                  Admin สามารถแก้ไขชื่อเพลง/ลิงก์ก่อนเพิ่มเข้าคิวรอ เมื่อเพิ่มแล้วรายการคำขอจะถูกลบออกอัตโนมัติ
                 </p>
               </div>
+              {songRequests.some((r) => r.status !== 'pending') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const oldReqs = songRequests.filter((r) => r.status !== 'pending');
+                    void Promise.all(oldReqs.map((r) => deleteRequest(r.id)));
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium text-zinc-300 bg-zinc-700 hover:bg-zinc-600 rounded-lg shrink-0"
+                >
+                  ล้างรายการเก่า
+                </button>
+              )}
             </div>
 
             {reqFeedback && (
@@ -688,16 +713,29 @@ export const AdminDashboard: React.FC = () => {
                               className="px-3 py-1.5 text-xs font-mono bg-zinc-950 border border-zinc-700 text-zinc-100 rounded-lg"
                             />
                           </div>
-                          <input
-                            type="text"
-                            required
-                            value={reqDraft.youtubeUrl}
-                            onChange={(e) =>
-                              setReqDraft({ ...reqDraft, youtubeUrl: e.target.value })
-                            }
-                            placeholder="ลิงก์ YouTube *"
-                            className="w-full px-3 py-1.5 text-xs font-mono bg-zinc-950 border border-zinc-700 text-zinc-100 rounded-lg"
-                          />
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              required
+                              value={reqDraft.youtubeUrl}
+                              onChange={(e) =>
+                                setReqDraft({ ...reqDraft, youtubeUrl: e.target.value })
+                              }
+                              placeholder="วางลิงก์ YouTube ที่หาได้ *"
+                              className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono bg-zinc-950 border border-zinc-700 text-zinc-100 rounded-lg"
+                            />
+                            <a
+                              href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+                                `${reqDraft.title || req.songTitle} ${reqDraft.artist || req.artist}`.trim()
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 bg-rose-500/15 border border-rose-500/35 hover:bg-rose-500/25 rounded-lg shrink-0"
+                            >
+                              <Search className="w-3 h-3" />
+                              <span>ค้นหา YouTube</span>
+                            </a>
+                          </div>
                         </div>
 
                         <div className="flex items-center justify-end gap-2">
@@ -730,8 +768,11 @@ export const AdminDashboard: React.FC = () => {
                         <div className="font-semibold text-zinc-100 truncate">
                           {req.songTitle || (req.youtubeId ? `YouTube (${req.youtubeId})` : 'คำขอเพลง')}
                         </div>
+                        {req.artist && (
+                          <div className="text-[11px] text-zinc-300 truncate">{req.artist}</div>
+                        )}
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                          {req.youtubeId && (
+                          {req.youtubeId ? (
                             <a
                               href={`https://youtu.be/${req.youtubeId}`}
                               target="_blank"
@@ -740,6 +781,18 @@ export const AdminDashboard: React.FC = () => {
                             >
                               <Link2 className="w-3 h-3" />
                               <span>youtu.be/{req.youtubeId}</span>
+                            </a>
+                          ) : (
+                            <a
+                              href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+                                `${req.songTitle} ${req.artist}`.trim()
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-amber-300 hover:text-amber-200 hover:underline inline-flex items-center gap-1"
+                            >
+                              <Search className="w-3 h-3" />
+                              <span>ค้นหาเพลงนี้บน YouTube</span>
                             </a>
                           )}
                           <span
@@ -774,15 +827,17 @@ export const AdminDashboard: React.FC = () => {
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-zinc-100 bg-zinc-700 hover:bg-zinc-600 rounded"
                             >
                               <Pencil className="w-3 h-3" />
-                              <span>แก้ไข & เพิ่มคิวรอ</span>
+                              <span>{req.youtubeId ? 'แก้ไข & เพิ่มคิวรอ' : 'ใส่ลิงก์ & เพิ่มคิวรอ'}</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void addRequestToStationQueue(req)}
-                              className="px-2 py-1 text-[11px] font-medium text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 rounded"
-                            >
-                              + คิวรอ
-                            </button>
+                            {req.youtubeId && (
+                              <button
+                                type="button"
+                                onClick={() => void addRequestToStationQueue(req)}
+                                className="px-2 py-1 text-[11px] font-medium text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 rounded"
+                              >
+                                + คิวรอ
+                              </button>
+                            )}
                           </>
                         )}
                         {req.status !== 'played' && req.status !== 'pending' && (
@@ -843,21 +898,29 @@ export const AdminDashboard: React.FC = () => {
             <form onSubmit={handleSaveTrack} className="space-y-3 pb-4 border-b border-zinc-700/70">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <select
-                  value={trackSourceType}
+                  value={trackSourceMode}
                   onChange={(e) => {
-                    const nextType = e.target.value as TrackSourceType;
-                    setTrackSourceType(nextType);
-                    setTrackSourceValue(nextType === 'studio_synth' ? SYNTH_PRESETS[0].id : '');
+                    const nextMode = e.target.value as TrackSourceType | 'local_mp3';
+                    setTrackSourceMode(nextMode);
+                    if (nextMode === 'local_mp3') {
+                      setTrackSourceType('audio_url');
+                      setTrackSourceValue('');
+                    } else {
+                      setTrackSourceType(nextMode);
+                      setTrackSourceValue(nextMode === 'studio_synth' ? SYNTH_PRESETS[0].id : '');
+                    }
+                    setTrackError(null);
                   }}
                   className="px-3 py-2 text-xs bg-zinc-900 border border-zinc-700 text-zinc-100 rounded-lg"
                 >
                   <option value="youtube">YouTube</option>
+                  <option value="local_mp3">ไฟล์เสียง (แปลงเป็น MP3)</option>
                   <option value="audio_url">Audio URL</option>
                   <option value="studio_synth">Studio Synth</option>
                 </select>
 
                 <div className="sm:col-span-2">
-                  {trackSourceType === 'studio_synth' ? (
+                  {trackSourceMode === 'studio_synth' ? (
                     <select
                       value={trackSourceValue || SYNTH_PRESETS[0].id}
                       onChange={(e) => setTrackSourceValue(e.target.value)}
@@ -869,6 +932,12 @@ export const AdminDashboard: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                  ) : trackSourceMode === 'local_mp3' ? (
+                    <div className="w-full px-3 py-2 text-xs bg-zinc-900/60 border border-zinc-700 text-zinc-400 rounded-lg truncate">
+                      {isLocalMp3Uri(trackSourceValue)
+                        ? 'พร้อมบันทึกไฟล์ MP3 ในเครื่องแล้ว'
+                        : 'เลือกไฟล์ด้านล่างเพื่อแปลงเป็น MP3'}
+                    </div>
                   ) : (
                     <input
                       type="text"
@@ -877,7 +946,7 @@ export const AdminDashboard: React.FC = () => {
                       value={trackSourceValue}
                       onChange={(e) => setTrackSourceValue(e.target.value)}
                       placeholder={
-                        trackSourceType === 'youtube'
+                        trackSourceMode === 'youtube'
                           ? 'วางลิงก์ YouTube *'
                           : 'วางลิงก์ไฟล์เสียง MP3/OGG *'
                       }
@@ -886,6 +955,24 @@ export const AdminDashboard: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {trackSourceMode === 'local_mp3' && (
+                <Mp3ConverterPanel
+                  onError={(msg) => setTrackError(msg)}
+                  onConverted={(info) => {
+                    setTrackSourceType('audio_url');
+                    setTrackSourceValue(info.sourceValue);
+                    setTrackDuration(info.durationSec);
+                    if (!trackTitle.trim() && info.title) {
+                      setTrackTitle(info.title.slice(0, BLUEPRINT_LIMITS.TRACK_TITLE_MAX));
+                    }
+                    if (!trackArtist.trim() && info.artist) {
+                      setTrackArtist(info.artist.slice(0, BLUEPRINT_LIMITS.TRACK_ARTIST_MAX));
+                    }
+                    setTrackFeedback(`แปลงเป็น MP3 (${info.fileName}) พร้อมเพิ่มเข้าคิวแล้ว`);
+                  }}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
@@ -941,11 +1028,34 @@ export const AdminDashboard: React.FC = () => {
             {/* 1. Active Queue (4 songs that play automatically) */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-rose-400">
                     คิวที่จะเปิดจริง ({activeQueue.length}/{ACTIVE_QUEUE_SIZE} เพลงหลัก)
                   </span>
-                  <span className="text-zinc-500 ml-2">ลากวางหรือกดขึ้น–ลงเพื่อกำหนดเพลงก่อน–หลัง</span>
+                  {activeQueue.length > 0 && (() => {
+                    const readyCount = activeQueue.filter(
+                      (t) => getTrackPreloadStatus(t) === 'ready'
+                    ).length;
+                    const errCount = activeQueue.filter(
+                      (t) => getTrackPreloadStatus(t) === 'error'
+                    ).length;
+                    return (
+                      <span
+                        className={`text-[11px] font-mono ${
+                          errCount > 0
+                            ? 'text-rose-400'
+                            : readyCount === activeQueue.length
+                              ? 'text-emerald-400'
+                              : 'text-amber-300'
+                        }`}
+                      >
+                        {readyCount === activeQueue.length
+                          ? `· โหลดพร้อมครบ ${readyCount}/${activeQueue.length}`
+                          : `· เตรียมพร้อมแล้ว ${readyCount}/${activeQueue.length}`}
+                      </span>
+                    );
+                  })()}
+                  <span className="text-zinc-500">ลากวางหรือกดขึ้น–ลงเพื่อจัดลำดับ</span>
                 </div>
                 {tracks.length > 1 && (
                   <button
@@ -1008,9 +1118,25 @@ export const AdminDashboard: React.FC = () => {
                           <div className="font-medium text-zinc-100 truncate">
                             {t.title || (t.sourceType === 'youtube' ? `YouTube (${t.sourceValue})` : 'เพลงประจำสถานี')}
                           </div>
-                          <div className="text-[11px] text-zinc-500 truncate">
-                            {t.artist || 'TempoCast Studio'}
-                            {(t.playCount ?? 0) > 0 && ` · เปิดซ้ำ ${t.playCount} ครั้ง`}
+                          <div className="text-[11px] text-zinc-500 truncate flex flex-wrap items-center gap-x-1.5">
+                            <span className="truncate">{t.artist || 'TempoCast Studio'}</span>
+                            {isLocalMp3Uri(t.sourceValue) && (
+                              <span className="text-emerald-400 font-mono">MP3</span>
+                            )}
+                            {(() => {
+                              const st = getTrackPreloadStatus(t);
+                              if (st === 'ready') {
+                                return <span className="text-emerald-400">· พร้อมเล่น</span>;
+                              }
+                              if (st === 'loading') {
+                                return <span className="text-amber-300 animate-pulse">· กำลังโหลด...</span>;
+                              }
+                              if (st === 'error') {
+                                return <span className="text-rose-400">· ลิงก์เล่นไม่ได้</span>;
+                              }
+                              return null;
+                            })()}
+                            {(t.playCount ?? 0) > 0 && <span>· เปิดซ้ำ {t.playCount} ครั้ง</span>}
                           </div>
                         </div>
                       </div>
@@ -1150,6 +1276,9 @@ export const AdminDashboard: React.FC = () => {
                             </div>
                             <div className="text-[11px] text-zinc-500 truncate">
                               {t.artist || 'TempoCast Studio'}
+                              {isLocalMp3Uri(t.sourceValue) && (
+                                <span className="ml-1.5 text-emerald-400 font-mono">MP3</span>
+                              )}
                               {(t.playCount ?? 0) > 0 && ` · เปิดซ้ำ ${t.playCount} ครั้ง`}
                             </div>
                           </div>

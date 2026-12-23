@@ -7,6 +7,7 @@ export type ActiveSourceType = TrackSourceType | 'none';
 export type CoverKey = 'morning' | 'afternoon' | 'lounge';
 export type RequestStatus = 'pending' | 'queued' | 'playing' | 'played' | 'rejected';
 export type ManualOverrideMode = 'auto' | 'force_play' | 'force_stop';
+export type PreloadStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 export const ACTIVE_QUEUE_SIZE = 4;
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'wuttikrai.mantim@archem.inc';

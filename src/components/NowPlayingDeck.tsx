@@ -26,6 +26,7 @@ export const NowPlayingDeck: React.FC = () => {
     nextSlot,
     currentMedia,
     trackElapsedSec,
+    mediaDurationSec,
     isAdmin,
     enableSystem,
     disableSystem,
@@ -51,7 +52,7 @@ export const NowPlayingDeck: React.FC = () => {
             ? 'โหมดทดสอบเสียงบนเครื่องนี้'
             : 'ระบบเปิดใช้งานตลอด — พักเสียง (Standby) รอถึงรอบเวลาถัดไป';
 
-  const duration = Math.max(10, currentMedia.durationSec || 180);
+  const duration = Math.max(10, mediaDurationSec > 0 ? mediaDurationSec : currentMedia.durationSec || 180);
   const trackProgressPct = Math.min(100, Math.round((trackElapsedSec / duration) * 100));
 
   return (
@@ -99,50 +100,37 @@ export const NowPlayingDeck: React.FC = () => {
 
       <div className="p-6 sm:p-7">
         <div className="flex flex-col sm:flex-row gap-6">
-          {/* Artwork / Live YouTube Stage */}
+          {/* Audio-Only Studio Artwork Stage */}
           <div className="w-full sm:w-52 shrink-0">
-            <div
-              id="live-youtube-slot"
-              className="aspect-square rounded-xl overflow-hidden bg-zinc-950 relative border border-zinc-700"
-            >
-              {isOnAir &&
-              (systemActive || onAirReason === 'local_preview') &&
-              currentMedia.sourceType === 'youtube' &&
-              currentMedia.sourceValue ? (
-                <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-500 text-xs gap-2">
-                  <Radio className="w-5 h-5 text-rose-400 animate-pulse" />
-                  <span>กำลังเล่นวิดีโอต่อเนื่อง</span>
-                </div>
-              ) : (
-                <>
-                  <img
-                    src={COVER_IMAGES[currentMedia.coverKey]}
-                    alt={currentMedia.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover ${
-                      systemActive ? '' : 'opacity-50 grayscale'
+            <div className="aspect-square rounded-xl overflow-hidden bg-zinc-950 relative border border-zinc-700">
+              <img
+                src={COVER_IMAGES[currentMedia.coverKey]}
+                alt={currentMedia.title}
+                referrerPolicy="no-referrer"
+                className={`w-full h-full object-cover ${
+                  systemActive ? '' : 'opacity-50 grayscale'
+                }`}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/85 via-zinc-950/15 to-transparent flex flex-col justify-between p-3.5">
+                <div className="flex items-center justify-between">
+                  <span
+                    className={`text-[11px] font-mono font-semibold tracking-wide px-2 py-0.5 rounded ${
+                      isOnAir
+                        ? 'bg-rose-600 text-white'
+                        : !systemActive
+                          ? 'bg-zinc-900/90 text-zinc-400 border border-zinc-700'
+                          : 'bg-zinc-900/85 text-emerald-300 border border-emerald-500/30'
                     }`}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/85 via-zinc-950/15 to-transparent flex flex-col justify-between p-3.5">
-                    <div className="flex items-center justify-between">
-                      <span
-                        className={`text-[11px] font-mono font-semibold tracking-wide px-2 py-0.5 rounded ${
-                          isOnAir
-                            ? 'bg-rose-600 text-white'
-                            : !systemActive
-                              ? 'bg-zinc-900/90 text-zinc-400 border border-zinc-700'
-                              : 'bg-zinc-900/85 text-emerald-300 border border-emerald-500/30'
-                        }`}
-                      >
-                        {isOnAir ? 'ON AIR' : !systemActive ? 'SYSTEM OFF' : 'AUTO READY'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-zinc-100 font-medium truncate">
-                      {currentMedia.sourceLabel}
-                    </div>
-                  </div>
-                </>
-              )}
+                  >
+                    {isOnAir ? 'ON AIR' : !systemActive ? 'SYSTEM OFF' : 'AUTO READY'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-zinc-100 font-medium truncate">
+                  {currentMedia.sourceType === 'youtube'
+                    ? `${currentMedia.sourceLabel} · เสียงเท่านั้น`
+                    : currentMedia.sourceLabel}
+                </div>
+              </div>
             </div>
           </div>
 

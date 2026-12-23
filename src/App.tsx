@@ -6,6 +6,7 @@ import { LibraryView } from './components/LibraryView';
 import { LiveRequestChat } from './components/LiveRequestChat';
 import { MiniPreviewPlayer } from './components/MiniPreviewPlayer';
 import { NowPlayingDeck } from './components/NowPlayingDeck';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { TopBar } from './components/TopBar';
 import { StationProvider } from './context/StationContext';
 import { NavTab } from './types';
@@ -15,6 +16,7 @@ function StationShell() {
 
   return (
     <div className="min-h-screen bg-zinc-900 text-zinc-100 flex flex-col">
+      <OfflineIndicator />
       <TopBar activeTab={activeTab} onTabChange={setActiveTab} />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">

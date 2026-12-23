@@ -2,6 +2,7 @@ import React from 'react';
 import { Library, LogOut, Power, Radio, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { useStation } from '../context/StationContext';
 import { NavTab } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -92,8 +93,9 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onTabChange }) => {
           })}
         </nav>
 
-        {/* Right: System Power (Admin-only toggle), Studio Clock & Admin Session */}
+        {/* Right: Install App, System Power (Admin-only toggle), Studio Clock & Admin Session */}
         <div className="flex items-center gap-2.5 shrink-0">
+          <PWAInstallButton />
           {isAdmin ? (
             <button
               type="button"

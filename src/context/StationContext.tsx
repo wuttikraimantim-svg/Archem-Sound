@@ -35,6 +35,12 @@ import {
   OperationType,
 } from '../lib/firebase';
 import { studioSynth } from '../lib/audioEngine';
+import {
+  deleteLocalMp3,
+  extractLocalMp3Id,
+  getLocalMp3Blob,
+  isLocalMp3Uri,
+} from '../lib/localMp3Store';
 import { fetchYouTubeMetadata } from '../lib/youtubeMeta';
 import {
   ActiveSlotState,
@@ -53,6 +59,7 @@ import {
   extractYouTubeId,
   ManualOverrideMode,
   PlaylistMode,
+  PreloadStatus,
   RequestStatus,
   Schedule,
   SongRequest,
@@ -116,6 +123,10 @@ interface StationContextValue {
   localPreviewTrack: Track | null;
   currentMedia: ActivePlaybackMedia;
   trackElapsedSec: number;
+  mediaDurationSec: number;
+  reportMediaProgress: (elapsedSec: number, durationSec: number) => void;
+  reportYouTubePreloadStatuses: (statusByVideoId: Record<string, PreloadStatus>) => void;
+  getTrackPreloadStatus: (track: Track) => PreloadStatus;
   armAudio: () => void;
   enableSystem: () => void;
   disableSystem: () => void;
@@ -130,8 +141,9 @@ interface StationContextValue {
   skipToNextInQueue: () => Promise<void>;
 
   submitSongRequest: (input: {
-    youtubeUrl: string;
-    songTitle?: string;
+    songTitle: string;
+    artist?: string;
+    youtubeUrl?: string;
   }) => Promise<void>;
 
   seedStarterStation: () => Promise<void>;
@@ -216,9 +228,15 @@ function getTrackDisplayArtist(track: Track): string {
   return track.artist || 'TempoCast Studio';
 }
 
-function getTrackSourceLabel(type: TrackSourceType, preview = false): string {
+function getTrackSourceLabel(type: TrackSourceType, preview = false, sourceValue = ''): string {
   const base =
-    type === 'youtube' ? 'YouTube' : type === 'audio_url' ? 'Audio Stream' : 'Studio Synth';
+    type === 'youtube'
+      ? 'YouTube'
+      : type === 'audio_url'
+        ? isLocalMp3Uri(sourceValue)
+          ? 'MP3 ในเครื่อง'
+          : 'Audio Stream'
+        : 'Studio Synth';
   return preview ? `${base} (ทดสอบเล่น)` : base;
 }
 
@@ -233,16 +251,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [hasCloudConfig, setHasCloudConfig] = useState(false);
   const [firestoreSchedules, setFirestoreSchedules] = useState<Schedule[]>([]);
   const [firestoreTracks, setFirestoreTracks] = useState<Track[]>([]);
-  const [localRotationIds, setLocalRotationIds] = useState<string[] | null>(() => {
-    try {
-      const saved = window.localStorage.getItem('tempocast_local_rotation_v1');
-      if (!saved) return null;
-      const parsed: unknown = JSON.parse(saved);
-      return Array.isArray(parsed) && parsed.every((x) => typeof x === 'string') ? parsed : null;
-    } catch {
-      return null;
-    }
-  });
+  const [localRotationIds, setLocalRotationIds] = useState<string[] | null>(null);
   const [localPlayCounts, setLocalPlayCounts] = useState<Record<string, number>>(() => {
     try {
       const saved = window.localStorage.getItem('tempocast_local_playcounts_v1');
@@ -267,6 +276,9 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [muted, setMuted] = useState(false);
   const [localPreviewTrack, setLocalPreviewTrack] = useState<Track | null>(null);
   const [trackElapsedSec, setTrackElapsedSec] = useState(0);
+  const [mediaDurationSec, setMediaDurationSec] = useState(0);
+  const [youtubePreloadMap, setYoutubePreloadMap] = useState<Record<string, PreloadStatus>>({});
+  const [audioPreloadMap, setAudioPreloadMap] = useState<Record<string, PreloadStatus>>({});
 
   // Global ON/OFF state is controlled exclusively by Admin via Firestore stationConfig
   const systemActive =
@@ -275,8 +287,12 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const audioArmed = systemActive;
 
   const htmlAudioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadedAudioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const localMp3ObjectUrlRef = useRef<string | null>(null);
+  const activeAudioSourceKeyRef = useRef<string>('');
   const volumeSyncTimerRef = useRef<number | null>(null);
   const lastNonZeroVolumeRef = useRef<number>(75);
+  const effectiveVolRef = useRef<number>(0.75);
   const lastEndHandledAtRef = useRef<number>(0);
   const prevActiveSlotIdRef = useRef<string | null>(null);
   const playedTrackInSlotRef = useRef<string | null>(null);
@@ -521,7 +537,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
           sourceValue: headTrack.sourceValue,
           coverKey: headTrack.coverKey,
           durationSec: headTrack.durationSec || 180,
-          sourceLabel: getTrackSourceLabel(headTrack.sourceType),
+          sourceLabel: getTrackSourceLabel(headTrack.sourceType, false, headTrack.sourceValue),
         }
       : {
           title: SYNTH_PRESETS[0].title,
@@ -545,7 +561,11 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
           sourceValue: localPreviewTrack.sourceValue,
           coverKey: localPreviewTrack.coverKey,
           durationSec: localPreviewTrack.durationSec || 180,
-          sourceLabel: getTrackSourceLabel(localPreviewTrack.sourceType, true),
+          sourceLabel: getTrackSourceLabel(
+            localPreviewTrack.sourceType,
+            true,
+            localPreviewTrack.sourceValue
+          ),
         },
       };
     }
@@ -593,7 +613,9 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 stationConfig.activeSourceType === 'youtube'
                   ? 'YouTube'
                   : stationConfig.activeSourceType === 'audio_url'
-                    ? 'Audio Stream'
+                    ? isLocalMp3Uri(stationConfig.activeSourceValue)
+                      ? 'MP3 ในเครื่อง'
+                      : 'Audio Stream'
                     : 'Studio Synth',
               requesterName: activeReq?.requesterName,
             }
@@ -617,7 +639,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
               sourceValue: chosen.sourceValue,
               coverKey: chosen.coverKey,
               durationSec: chosen.durationSec || 180,
-              sourceLabel: getTrackSourceLabel(chosen.sourceType),
+              sourceLabel: getTrackSourceLabel(chosen.sourceType, false, chosen.sourceValue),
             },
           };
         }
@@ -795,6 +817,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
           handleFirestoreError(err, OperationType.UPDATE, `tracks/${playedTrackId}`);
         }
       } else {
+        // Ephemeral in-memory auto-advance only for uninterrupted playback when song finishes
         setLocalRotationIds(rotatedIds);
         setLocalPlayCounts((prev) => {
           const next = { ...prev, [playedTrackId]: (prev[playedTrackId] ?? 0) + 1 };
@@ -805,11 +828,6 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           return next;
         });
-        try {
-          window.localStorage.setItem('tempocast_local_rotation_v1', JSON.stringify(rotatedIds));
-        } catch {
-          // ignore
-        }
       }
     },
     [tracks, firestoreTracks, user, isAdmin, stationConfig.manualOverride, updateStationSettings]
@@ -837,7 +855,11 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const finishedReqId = currentMedia.requestId;
       if (user && isAdmin) {
         void (async () => {
-          await updateRequestStatus(finishedReqId, 'played');
+          try {
+            await deleteDoc(doc(db, 'songRequests', finishedReqId));
+          } catch {
+            // Ignore if request was already removed
+          }
           if (stationConfig.manualOverride === 'force_play') {
             const nextReq = [...songRequests]
               .reverse()
@@ -893,6 +915,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   handleMediaEndedRef.current = handleMediaEnded;
 
   const skipToNextInQueue = useCallback(async () => {
+    if (!user || !isAdmin) return;
     lastEndHandledAtRef.current = 0;
     if (currentMedia.requestId) {
       handleMediaEnded();
@@ -903,7 +926,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setTrackElapsedSec(0);
       await rotatePlayedTrackToEnd(targetId, true);
     }
-  }, [currentMedia.requestId, currentMedia.trackId, tracks, handleMediaEnded, rotatePlayedTrackToEnd]);
+  }, [user, isAdmin, currentMedia.requestId, currentMedia.trackId, tracks, handleMediaEnded, rotatePlayedTrackToEnd]);
 
   useEffect(() => {
     const currentSlotId = activeSlot?.schedule.id ?? null;
@@ -925,7 +948,105 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     setTrackElapsedSec(0);
+    setMediaDurationSec(0);
   }, [currentMedia.trackId, currentMedia.requestId, currentMedia.sourceValue, isOnAir]);
+
+  const reportMediaProgress = useCallback((elapsedSec: number, durationSec: number) => {
+    setTrackElapsedSec((prev) => (prev === elapsedSec ? prev : elapsedSec));
+    if (durationSec > 5) {
+      setMediaDurationSec((prev) => (prev === durationSec ? prev : durationSec));
+    }
+  }, []);
+
+  const reportYouTubePreloadStatuses = useCallback((nextMap: Record<string, PreloadStatus>) => {
+    setYoutubePreloadMap((prev) => {
+      const nextKeys = Object.keys(nextMap);
+      let changed = false;
+      const merged = { ...prev };
+      for (const k of nextKeys) {
+        if (merged[k] !== nextMap[k]) {
+          merged[k] = nextMap[k];
+          changed = true;
+        }
+      }
+      return changed ? merged : prev;
+    });
+  }, []);
+
+  const getTrackPreloadStatus = useCallback(
+    (track: Track): PreloadStatus => {
+      if (track.sourceType === 'studio_synth') return 'ready';
+      if (track.sourceType === 'youtube') {
+        return youtubePreloadMap[track.sourceValue] ?? (systemActive ? 'loading' : 'idle');
+      }
+      return audioPreloadMap[track.sourceValue] ?? 'loading';
+    },
+    [youtubePreloadMap, audioPreloadMap, systemActive]
+  );
+
+  // Preload all non-YouTube tracks in the 4-song Active Queue immediately (MP3 blobs & audio URLs)
+  const activeQueueAudioKey = activeQueue
+    .filter((t) => t.sourceType === 'audio_url' && t.sourceValue)
+    .map((t) => t.sourceValue)
+    .join('|');
+
+  useEffect(() => {
+    const activeSources = activeQueueAudioKey ? activeQueueAudioKey.split('|') : [];
+    const activeSet = new Set(activeSources);
+    let cancelled = false;
+
+    // Dispose any preloaded remote audio elements no longer in the 4-song Active Queue
+    for (const [src, el] of preloadedAudioPoolRef.current.entries()) {
+      if (!activeSet.has(src)) {
+        el.oncanplaythrough = null;
+        el.onloadeddata = null;
+        el.onerror = null;
+        el.src = '';
+        preloadedAudioPoolRef.current.delete(src);
+      }
+    }
+
+    for (const src of activeSources) {
+      if (isLocalMp3Uri(src)) {
+        setAudioPreloadMap((prev) => (prev[src] === 'ready' || prev[src] === 'error' ? prev : { ...prev, [src]: 'loading' }));
+        void getLocalMp3Blob(extractLocalMp3Id(src))
+          .then((blob) => {
+            if (cancelled) return;
+            setAudioPreloadMap((prev) => {
+              const next: PreloadStatus = blob ? 'ready' : 'error';
+              return prev[src] === next ? prev : { ...prev, [src]: next };
+            });
+          })
+          .catch(() => {
+            if (cancelled) return;
+            setAudioPreloadMap((prev) => (prev[src] === 'error' ? prev : { ...prev, [src]: 'error' }));
+          });
+      } else if (!preloadedAudioPoolRef.current.has(src)) {
+        setAudioPreloadMap((prev) => (prev[src] === 'ready' ? prev : { ...prev, [src]: 'loading' }));
+        const el = new Audio();
+        el.preload = 'auto';
+        el.muted = true;
+        const markReady = () => {
+          if (cancelled) return;
+          setAudioPreloadMap((prev) => (prev[src] === 'ready' ? prev : { ...prev, [src]: 'ready' }));
+        };
+        const markError = () => {
+          if (cancelled) return;
+          setAudioPreloadMap((prev) => (prev[src] === 'error' ? prev : { ...prev, [src]: 'error' }));
+        };
+        el.oncanplaythrough = markReady;
+        el.onloadeddata = markReady;
+        el.onerror = markError;
+        el.src = src;
+        el.load();
+        preloadedAudioPoolRef.current.set(src, el);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeQueueAudioKey]);
 
   useEffect(() => {
     const canPlay = audioArmed || onAirReason === 'local_preview';
@@ -968,20 +1089,44 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
     currentMedia.trackId,
   ]);
 
+  // Keep volume & mute synchronized without ever interrupting or restarting playback
   useEffect(() => {
     const effectiveVol = muted ? 0 : volume / 100;
+    effectiveVolRef.current = effectiveVol;
     studioSynth.setVolume(effectiveVol);
     if (htmlAudioRef.current) {
       htmlAudioRef.current.volume = effectiveVol;
     }
+  }, [volume, muted]);
 
+  // Manage Studio Synth & HTML5 Audio stream lifecycle with stall/error recovery
+  useEffect(() => {
     const canPlay = audioArmed || onAirReason === 'local_preview';
+    let errorTimer: number | null = null;
+    let stallTimer: number | null = null;
+    let skipTimer: number | null = null;
+
+    const clearAudioTimers = () => {
+      if (errorTimer !== null) {
+        window.clearTimeout(errorTimer);
+        errorTimer = null;
+      }
+      if (stallTimer !== null) {
+        window.clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      if (skipTimer !== null) {
+        window.clearTimeout(skipTimer);
+        skipTimer = null;
+      }
+    };
+
     if (!canPlay || !isOnAir) {
       studioSynth.stop();
       if (htmlAudioRef.current) {
         htmlAudioRef.current.pause();
       }
-      return;
+      return clearAudioTimers;
     }
 
     if (currentMedia.sourceType === 'studio_synth') {
@@ -989,54 +1134,165 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         htmlAudioRef.current.pause();
       }
       studioSynth.start(currentMedia.sourceValue);
-    } else if (currentMedia.sourceType === 'audio_url') {
+      return clearAudioTimers;
+    }
+
+    if (currentMedia.sourceType === 'audio_url') {
       studioSynth.stop();
       if (!htmlAudioRef.current) {
         htmlAudioRef.current = new Audio();
       }
       const audioEl = htmlAudioRef.current;
       audioEl.loop = false;
+      audioEl.preload = 'auto';
+      audioEl.setAttribute('playsinline', 'true');
+
+      const scheduleStallRecovery = () => {
+        if (stallTimer !== null || skipTimer !== null) return;
+        stallTimer = window.setTimeout(() => {
+          stallTimer = null;
+          if (!audioEl.paused) {
+            const resumeAt = audioEl.currentTime || 0;
+            try {
+              audioEl.load();
+              if (resumeAt > 1 && Number.isFinite(audioEl.duration)) {
+                audioEl.currentTime = resumeAt;
+              }
+              void audioEl.play().catch(() => undefined);
+            } catch {
+              // ignore retry failure
+            }
+          }
+        }, 9000);
+        skipTimer = window.setTimeout(() => {
+          skipTimer = null;
+          handleMediaEndedRef.current();
+        }, 22000);
+      };
+
       audioEl.onended = () => {
+        clearAudioTimers();
         handleMediaEndedRef.current();
       };
+      audioEl.onplaying = () => {
+        clearAudioTimers();
+        setAutoplayBlocked(false);
+        setAudioUnlocked(true);
+      };
+      audioEl.onwaiting = scheduleStallRecovery;
+      audioEl.onstalled = scheduleStallRecovery;
       audioEl.ontimeupdate = () => {
-        setTrackElapsedSec(Math.floor(audioEl.currentTime || 0));
+        clearAudioTimers();
+        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 5
+          ? Math.round(audioEl.duration)
+          : 0;
+        reportMediaProgress(Math.floor(audioEl.currentTime || 0), dur);
       };
       audioEl.onerror = () => {
-        window.setTimeout(() => {
+        clearAudioTimers();
+        errorTimer = window.setTimeout(() => {
           handleMediaEndedRef.current();
-        }, 2000);
+        }, 1600);
       };
-      if (audioEl.src !== currentMedia.sourceValue) {
-        audioEl.src = currentMedia.sourceValue;
-        audioEl.currentTime = 0;
+
+      let cancelled = false;
+      const sourceKey = currentMedia.sourceValue;
+
+      const startPlayback = (resolvedSrc: string) => {
+        if (cancelled) return;
+        if (activeAudioSourceKeyRef.current !== sourceKey || audioEl.src !== resolvedSrc) {
+          activeAudioSourceKeyRef.current = sourceKey;
+          audioEl.src = resolvedSrc;
+          audioEl.currentTime = 0;
+        }
+        audioEl.volume = effectiveVolRef.current;
+        void audioEl
+          .play()
+          .then(() => {
+            if (cancelled) return;
+            setAutoplayBlocked(false);
+            setAudioUnlocked(true);
+          })
+          .catch(() => {
+            if (cancelled) return;
+            setAutoplayBlocked(true);
+          });
+      };
+
+      if (isLocalMp3Uri(sourceKey)) {
+        const mp3Id = extractLocalMp3Id(sourceKey);
+        void getLocalMp3Blob(mp3Id)
+          .then((blob) => {
+            if (cancelled) return;
+            if (!blob) {
+              // Skip cleanly if this device does not have the local MP3 file stored
+              errorTimer = window.setTimeout(() => {
+                if (!cancelled) handleMediaEndedRef.current();
+              }, 900);
+              return;
+            }
+            if (localMp3ObjectUrlRef.current) {
+              URL.revokeObjectURL(localMp3ObjectUrlRef.current);
+              localMp3ObjectUrlRef.current = null;
+            }
+            const objUrl = URL.createObjectURL(blob);
+            localMp3ObjectUrlRef.current = objUrl;
+            startPlayback(objUrl);
+          })
+          .catch(() => {
+            if (cancelled) return;
+            errorTimer = window.setTimeout(() => {
+              if (!cancelled) handleMediaEndedRef.current();
+            }, 900);
+          });
+      } else {
+        if (localMp3ObjectUrlRef.current) {
+          URL.revokeObjectURL(localMp3ObjectUrlRef.current);
+          localMp3ObjectUrlRef.current = null;
+        }
+        startPlayback(sourceKey);
       }
-      audioEl.volume = effectiveVol;
-      void audioEl
-        .play()
-        .then(() => {
-          setAutoplayBlocked(false);
-          setAudioUnlocked(true);
-        })
-        .catch(() => {
-          setAutoplayBlocked(true);
-        });
-    } else {
-      studioSynth.stop();
-      if (htmlAudioRef.current) {
-        htmlAudioRef.current.pause();
-      }
+
+      return () => {
+        cancelled = true;
+        clearAudioTimers();
+        audioEl.onwaiting = null;
+        audioEl.onstalled = null;
+        audioEl.onerror = null;
+      };
     }
+
+    studioSynth.stop();
+    if (htmlAudioRef.current) {
+      htmlAudioRef.current.pause();
+    }
+    return clearAudioTimers;
   }, [
     audioArmed,
     onAirReason,
     isOnAir,
     currentMedia.sourceType,
     currentMedia.sourceValue,
-    volume,
-    muted,
-    playbackRetryTick,
+    reportMediaProgress,
   ]);
+
+  // Retry HTML5 Audio playback after user gesture ONLY if currently paused
+  useEffect(() => {
+    if (!playbackRetryTick) return;
+    const canPlay = audioArmed || onAirReason === 'local_preview';
+    if (!canPlay || !isOnAir || currentMedia.sourceType !== 'audio_url') return;
+    const audioEl = htmlAudioRef.current;
+    if (!audioEl || !audioEl.paused || !audioEl.src) return;
+    void audioEl
+      .play()
+      .then(() => {
+        setAutoplayBlocked(false);
+        setAudioUnlocked(true);
+      })
+      .catch(() => {
+        setAutoplayBlocked(true);
+      });
+  }, [playbackRetryTick, audioArmed, onAirReason, isOnAir, currentMedia.sourceType]);
 
   useEffect(() => {
     return () => {
@@ -1044,6 +1300,10 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (htmlAudioRef.current) {
         htmlAudioRef.current.pause();
         htmlAudioRef.current = null;
+      }
+      if (localMp3ObjectUrlRef.current) {
+        URL.revokeObjectURL(localMp3ObjectUrlRef.current);
+        localMp3ObjectUrlRef.current = null;
       }
     };
   }, []);
@@ -1119,6 +1379,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     try {
       window.localStorage.removeItem('tempocast_system_active_v1');
+      window.localStorage.removeItem('tempocast_local_rotation_v1');
     } catch {
       // ignore storage errors
     }
@@ -1337,22 +1598,29 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const submitSongRequest = useCallback(
-    async (input: { youtubeUrl: string; songTitle?: string }) => {
-      const youtubeId = extractYouTubeId(input.youtubeUrl).slice(0, BLUEPRINT_LIMITS.YOUTUBE_ID_MAX);
+    async (input: { songTitle: string; artist?: string; youtubeUrl?: string }) => {
+      const rawUrl = (input.youtubeUrl ?? '').trim();
+      const youtubeId = rawUrl
+        ? extractYouTubeId(rawUrl).slice(0, BLUEPRINT_LIMITS.YOUTUBE_ID_MAX)
+        : '';
       let songTitle = (input.songTitle ?? '').trim().slice(0, BLUEPRINT_LIMITS.SONG_TITLE_MAX);
-      let artist = '';
+      let artist = (input.artist ?? '').trim().slice(0, BLUEPRINT_LIMITS.SONG_ARTIST_MAX);
 
-      if (!youtubeId) {
-        throw new Error('กรุณาวางลิงก์ YouTube ที่ถูกต้อง');
+      if (rawUrl && !youtubeId) {
+        throw new Error('ลิงก์ YouTube ไม่ถูกต้อง กรุณาตรวจสอบหรือเว้นว่างไว้ให้ Admin หาให้');
       }
 
-      // Auto-fetch real song title from YouTube when user leaves title blank
-      if (!songTitle) {
+      if (!songTitle && !youtubeId) {
+        throw new Error('กรุณากรอกชื่อเพลงอย่างน้อย 1 ช่อง');
+      }
+
+      // Auto-fetch real song title from YouTube when a link is provided and title is blank
+      if (youtubeId && (!songTitle || !artist)) {
         const meta = await fetchYouTubeMetadata(youtubeId);
-        if (meta?.title) {
+        if (!songTitle && meta?.title) {
           songTitle = meta.title.slice(0, BLUEPRINT_LIMITS.SONG_TITLE_MAX);
         }
-        if (meta?.author) {
+        if (!artist && meta?.author) {
           artist = meta.author.slice(0, BLUEPRINT_LIMITS.SONG_ARTIST_MAX);
         }
       }
@@ -1718,17 +1986,21 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const deleteTrack = useCallback(
     async (trackId: string) => {
       if (!user || !isAdmin || !hasCloudTracks || trackId.startsWith('default_track_')) return;
+      const target = firestoreTracks.find((t) => t.id === trackId);
       if (localPreviewTrack?.id === trackId) {
         setLocalPreviewTrack(null);
       }
       const path = `tracks/${trackId}`;
       try {
         await deleteDoc(doc(db, 'tracks', trackId));
+        if (target?.sourceType === 'audio_url' && isLocalMp3Uri(target.sourceValue)) {
+          await deleteLocalMp3(extractLocalMp3Id(target.sourceValue));
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user, isAdmin, hasCloudTracks, localPreviewTrack]
+    [user, isAdmin, hasCloudTracks, firestoreTracks, localPreviewTrack]
   );
 
   const addRequestToStationQueue = useCallback(
@@ -1762,9 +2034,13 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         durationSec: overrides?.durationSec ?? 220,
         coverKey: overrides?.coverKey ?? 'afternoon',
       });
-      await updateRequestStatus(req.id, 'queued');
+      try {
+        await deleteDoc(doc(db, 'songRequests', req.id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `songRequests/${req.id}`);
+      }
     },
-    [user, isAdmin, addTrack, updateRequestStatus]
+    [user, isAdmin, addTrack]
   );
 
   const playRequestNow = useCallback(
@@ -1859,6 +2135,10 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
     localPreviewTrack,
     currentMedia,
     trackElapsedSec,
+    mediaDurationSec,
+    reportMediaProgress,
+    reportYouTubePreloadStatuses,
+    getTrackPreloadStatus,
     armAudio,
     enableSystem,
     disableSystem,

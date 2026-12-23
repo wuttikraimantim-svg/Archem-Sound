@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDownToLine, ArrowUpToLine, ListMusic, Play, RotateCw, SkipForward } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpToLine, ListMusic, Lock, Play, RotateCw, SkipForward } from 'lucide-react';
 import { useStation } from '../context/StationContext';
 import { ACTIVE_QUEUE_SIZE, COVER_IMAGES, formatDuration } from '../types';
 
@@ -30,7 +30,7 @@ export const BroadcastQueuePanel: React.FC = () => {
           </p>
         </div>
 
-        {isAdmin && activeQueue.length > 1 && (
+        {isAdmin && activeQueue.length > 1 ? (
           <button
             type="button"
             onClick={() => void skipToNextInQueue()}
@@ -39,7 +39,12 @@ export const BroadcastQueuePanel: React.FC = () => {
             <SkipForward className="w-3.5 h-3.5" />
             <span>วนคิวถัดไป</span>
           </button>
-        )}
+        ) : !isAdmin ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-400 bg-zinc-900/70 border border-zinc-700/80 rounded-md whitespace-nowrap">
+            <Lock className="w-3 h-3 text-zinc-500" />
+            <span>จัดลำดับเฉพาะ Admin</span>
+          </span>
+        ) : null}
       </div>
 
       {/* 4 Active Queue Slots */}
@@ -119,7 +124,7 @@ export const BroadcastQueuePanel: React.FC = () => {
             <span className="font-semibold text-zinc-200">
               คิวรอ ({waitingQueue.length} เพลง)
             </span>
-            <span className="text-zinc-500">Admin สามารถเลือกเพลงจากคิวรอขึ้นคิวเปิดหลักได้ตลอดเวลา</span>
+            <span className="text-zinc-500">จัดลำดับและเลือกเพลงเข้าคิวเปิดหลักได้เฉพาะ Admin เท่านั้น</span>
           </div>
 
           <div className="divide-y divide-zinc-700/50 border border-zinc-700/60 rounded-lg bg-zinc-900/60">

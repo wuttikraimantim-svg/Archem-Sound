@@ -1,17 +1,18 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Square, Volume2, VolumeX } from 'lucide-react';
 import { useStation } from '../context/StationContext';
-import { COVER_IMAGES, NavTab } from '../types';
-import { YouTubePlayer } from './YouTubePlayer';
+import { ACTIVE_QUEUE_SIZE, COVER_IMAGES, NavTab } from '../types';
+import { preloadYouTubeApi, YouTubePlayer } from './YouTubePlayer';
 
 interface MiniPreviewPlayerProps {
   activeTab: NavTab;
 }
 
 /**
- * Single persistent media dock mounted at the app root.
- * Keeps the exact same YouTube iframe DOM node alive across tab switches
- * (live / library / admin) and scrolling so audio never interrupts or restarts.
+ * Audio-only persistent media layer mounted at the app root.
+ * Keeps the 4-deck YouTube preload pool running off-screen at the lowest video
+ * resolution (tiny / 144p) so zero video is displayed anywhere and bandwidth is
+ * dedicated to smooth uninterrupted audio across all tabs.
  */
 export const MiniPreviewPlayer: React.FC<MiniPreviewPlayerProps> = ({ activeTab }) => {
   const {
@@ -19,6 +20,9 @@ export const MiniPreviewPlayer: React.FC<MiniPreviewPlayerProps> = ({ activeTab 
     isAdmin,
     systemActive,
     onAirReason,
+    tracks,
+    activeQueue,
+    nextSlot,
     currentMedia,
     playbackRetryTick,
     setAutoplayBlocked,
@@ -27,197 +31,145 @@ export const MiniPreviewPlayer: React.FC<MiniPreviewPlayerProps> = ({ activeTab 
     toggleMute,
     stopLocalPreview,
     handleMediaEnded,
+    reportMediaProgress,
+    reportYouTubePreloadStatuses,
   } = useStation();
 
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const [isDockedInSlot, setIsDockedInSlot] = useState(activeTab === 'live');
+  // Eagerly preload YouTube IFrame API script as soon as broadcast system is active
+  useEffect(() => {
+    if (systemActive) {
+      preloadYouTubeApi();
+    }
+  }, [systemActive]);
 
   const canPlay = isOnAir && (systemActive || onAirReason === 'local_preview');
-  const isYouTube = canPlay && currentMedia.sourceType === 'youtube' && Boolean(currentMedia.sourceValue);
+  const isPlayingYouTube =
+    canPlay && currentMedia.sourceType === 'youtube' && Boolean(currentMedia.sourceValue);
 
-  const syncDockGeometry = useCallback(() => {
-    const el = dockRef.current;
-    if (!el) return;
+  // Collect ALL up to 4 unique YouTube videos in the Active Queue (plus any specific_track next slot opener)
+  const queueYouTubeIds = useMemo(() => {
+    const ids: string[] = [];
+    const pushUnique = (vid: string | undefined) => {
+      if (vid && !ids.includes(vid) && ids.length < ACTIVE_QUEUE_SIZE) {
+        ids.push(vid);
+      }
+    };
 
-    if (!isYouTube) {
-      el.style.top = '';
-      el.style.left = '';
-      el.style.right = '';
-      el.style.bottom = '';
-      el.style.width = '';
-      el.style.height = '';
-      el.style.zIndex = '';
-      el.style.borderRadius = '';
-      setIsDockedInSlot((prev) => (prev ? false : prev));
-      return;
+    if (isPlayingYouTube) {
+      pushUnique(currentMedia.sourceValue);
     }
 
-    const slot = activeTab === 'live' ? document.getElementById('live-youtube-slot') : null;
-    if (slot) {
-      const rect = slot.getBoundingClientRect();
-      const visible =
-        rect.width > 40 &&
-        rect.height > 40 &&
-        rect.bottom > 76 &&
-        rect.top < window.innerHeight - 16;
-
-      if (visible) {
-        el.style.top = `${Math.round(rect.top)}px`;
-        el.style.left = `${Math.round(rect.left)}px`;
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
-        el.style.width = `${Math.round(rect.width)}px`;
-        el.style.height = `${Math.round(rect.height)}px`;
-        el.style.zIndex = '20';
-        el.style.borderRadius = '12px';
-        setIsDockedInSlot((prev) => (prev ? prev : true));
-        return;
+    if (nextSlot?.schedule.playlistMode === 'specific_track' && nextSlot.schedule.trackId) {
+      const chosen = tracks.find((t) => t.id === nextSlot.schedule.trackId);
+      if (chosen?.sourceType === 'youtube') {
+        pushUnique(chosen.sourceValue);
       }
     }
 
-    // Floating corner mini-player (other tabs or scrolled past artwork slot)
-    const cardWidth = Math.min(330, Math.max(240, window.innerWidth - 32));
-    el.style.top = 'auto';
-    el.style.left = 'auto';
-    el.style.right = '16px';
-    el.style.bottom = '16px';
-    el.style.width = `${cardWidth}px`;
-    el.style.height = 'auto';
-    el.style.zIndex = '40';
-    el.style.borderRadius = '12px';
-    setIsDockedInSlot((prev) => (prev ? false : prev));
-  }, [activeTab, isYouTube]);
-
-  useLayoutEffect(() => {
-    syncDockGeometry();
-  }, [syncDockGeometry, isYouTube, activeTab]);
-
-  useEffect(() => {
-    if (!isYouTube) return;
-
-    let rafId = 0;
-    const scheduleSync = () => {
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0;
-        syncDockGeometry();
-      });
-    };
-
-    syncDockGeometry();
-    window.addEventListener('scroll', scheduleSync, { passive: true });
-    window.addEventListener('resize', scheduleSync, { passive: true });
-
-    const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
-    const slot = activeTab === 'live' ? document.getElementById('live-youtube-slot') : null;
-    if (observer && slot) {
-      observer.observe(slot);
+    for (const track of activeQueue) {
+      if (track.sourceType === 'youtube') {
+        pushUnique(track.sourceValue);
+      }
     }
 
-    // Run one extra frame right after tab switch so newly mounted #live-youtube-slot settles
-    const postMountTimer = window.setTimeout(syncDockGeometry, 40);
+    return ids;
+  }, [isPlayingYouTube, currentMedia.sourceValue, nextSlot, tracks, activeQueue]);
 
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      window.clearTimeout(postMountTimer);
-      window.removeEventListener('scroll', scheduleSync);
-      window.removeEventListener('resize', scheduleSync);
-      observer?.disconnect();
-    };
-  }, [activeTab, isYouTube, syncDockGeometry]);
+  // Mount the 4-deck audio-only pool whenever ANY YouTube song sits in the 4-song Active Queue
+  const shouldMountYouTube = isPlayingYouTube || (systemActive && queueYouTubeIds.length > 0);
+  const prewarmOnly = !isPlayingYouTube && shouldMountYouTube;
+  const activeVideoId = isPlayingYouTube
+    ? currentMedia.sourceValue
+    : (queueYouTubeIds[0] ?? '');
 
-  if (!canPlay) return null;
+  const showFloatingAudioCard = canPlay && activeTab !== 'live';
 
-  // Non-YouTube audio (Studio Synth / Audio URL) only needs the floating card on non-live tabs
-  if (!isYouTube && activeTab === 'live') return null;
-
-  const showFooterBar = !isYouTube || !isDockedInSlot;
+  if (!shouldMountYouTube && !showFloatingAudioCard) return null;
 
   return (
-    <div
-      ref={dockRef}
-      className={`fixed bg-zinc-950 text-zinc-100 rounded-xl border overflow-hidden flex flex-col ${
-        isDockedInSlot && isYouTube
-          ? 'border-zinc-700 shadow-none'
-          : 'bottom-4 right-4 z-40 w-[330px] max-w-[calc(100vw-2rem)] border-zinc-700 shadow-2xl'
-      }`}
-    >
-      {isYouTube && (
+    <>
+      {/* Hidden off-screen 200x200 audio-only YouTube 4-deck pool (lowest resolution, zero video shown) */}
+      {shouldMountYouTube && (
         <div
-          className={
-            isDockedInSlot
-              ? 'w-full h-full bg-black'
-              : 'aspect-video w-full bg-black shrink-0'
-          }
+          aria-hidden="true"
+          className="fixed -top-[9999px] -left-[9999px] w-[200px] h-[200px] opacity-0 pointer-events-none overflow-hidden"
         >
           <YouTubePlayer
-            videoId={currentMedia.sourceValue}
+            videoId={activeVideoId}
+            queueVideoIds={queueYouTubeIds}
+            prewarmOnly={prewarmOnly}
             volume={volume}
             muted={muted}
             onEnded={handleMediaEnded}
             retryTrigger={playbackRetryTick}
             onAutoplayBlocked={setAutoplayBlocked}
+            onProgress={reportMediaProgress}
+            onPreloadStatusChange={reportYouTubePreloadStatuses}
           />
         </div>
       )}
 
-      {showFooterBar && (
-        <div className="p-3.5 flex items-center justify-between gap-3 bg-zinc-950 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={COVER_IMAGES[currentMedia.coverKey]}
-              alt={currentMedia.title}
-              referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-md object-cover shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">{currentMedia.title}</div>
-              <div className="text-[11px] text-zinc-400 truncate">
-                {onAirReason === 'local_preview' ? 'กำลังทดสอบเล่นเพลง' : 'กำลังออกอากาศต่อเนื่อง'}
+      {/* Compact audio-only floating mini-player when browsing other tabs */}
+      {showFloatingAudioCard && (
+        <div className="fixed bottom-4 right-4 z-40 w-[320px] max-w-[calc(100vw-2rem)] bg-zinc-950 text-zinc-100 rounded-xl border border-zinc-700 shadow-2xl overflow-hidden">
+          <div className="p-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={COVER_IMAGES[currentMedia.coverKey]}
+                alt={currentMedia.title}
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-md object-cover shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">{currentMedia.title}</div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {onAirReason === 'local_preview'
+                    ? 'กำลังทดสอบเสียง (ไม่มีภาพ)'
+                    : 'กำลังเปิดเสียงต่อเนื่อง'}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={toggleMute}
-                className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-md"
-                aria-label={muted || volume === 0 ? 'เปิดเสียง' : 'ปิดเสียง'}
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-            ) : (
-              <span
-                className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-mono tabular-nums text-zinc-400"
-                title="ระดับเสียงควบคุมโดยผู้ดูแลระบบ (Admin)"
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
-                )}
-                <span>{muted ? 0 : volume}%</span>
-              </span>
-            )}
-            {onAirReason === 'local_preview' && (
-              <button
-                type="button"
-                onClick={stopLocalPreview}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-md"
-              >
-                <Square className="w-3 h-3" />
-                <span>หยุด</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-md"
+                  aria-label={muted || volume === 0 ? 'เปิดเสียง' : 'ปิดเสียง'}
+                >
+                  {muted || volume === 0 ? (
+                    <VolumeX className="w-4 h-4 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+              ) : (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-mono tabular-nums text-zinc-400"
+                  title="ระดับเสียงควบคุมโดยผู้ดูแลระบบ (Admin)"
+                >
+                  {muted || volume === 0 ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{muted ? 0 : volume}%</span>
+                </span>
+              )}
+              {onAirReason === 'local_preview' && (
+                <button
+                  type="button"
+                  onClick={stopLocalPreview}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-md"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>หยุด</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

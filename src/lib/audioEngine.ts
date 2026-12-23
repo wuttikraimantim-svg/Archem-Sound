@@ -186,6 +186,10 @@ class StudioSynthEngine {
 
     const playTick = () => {
       if (!this.running || !this.ctx || !this.masterGain) return;
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => undefined);
+        return;
+      }
       const now = this.ctx.currentTime;
       const chordIdx = Math.floor(this.step / 4) % cfg.chords.length;
       const chord = cfg.chords[chordIdx];

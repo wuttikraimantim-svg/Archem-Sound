@@ -64,6 +64,7 @@ export const AdminDashboard: React.FC = () => {
     authLoading,
     authError,
     signInAdmin,
+    signOutAdmin,
     stationConfig,
     schedules,
     tracks,
@@ -179,8 +180,15 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {user && !isAdmin && !authError && (
-            <div className="text-xs text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded-lg px-4 py-3">
-              บัญชีที่เข้าสู่ระบบอยู่ ({user.email}) ไม่มีสิทธิ์ผู้ดูแลระบบ
+            <div className="text-xs text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded-lg px-4 py-3 space-y-2">
+              <p>บัญชีที่เข้าสู่ระบบอยู่ ({user.email}) ไม่มีสิทธิ์ผู้ดูแลระบบ</p>
+              <button
+                type="button"
+                onClick={() => void signOutAdmin()}
+                className="inline-flex items-center justify-center px-3 py-1.5 text-[11px] font-medium text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded-md transition-colors"
+              >
+                ออกจากระบบ / เปลี่ยนบัญชี
+              </button>
             </div>
           )}
 
@@ -195,7 +203,7 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <p className="text-xs text-zinc-500">
-            หมายเหตุ: ผู้ใช้งานทั่วไปสามารถวางลิงก์ขอเพลงเข้าคิวรอได้ทันทีโดยไม่ต้องเข้าสู่ระบบ
+            หมายเหตุ: ทุกคนที่มีลิงก์สามารถเปิดฟังเพลง ดูตารางเวลา และส่งชื่อเพลงเพื่อขอเพลงได้ทันทีโดยไม่ต้องเข้าสู่ระบบ
           </p>
         </div>
       </div>

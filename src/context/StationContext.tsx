@@ -349,8 +349,6 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   useEffect(() => {
-    if (!authReady) return;
-
     let loadedFlags = { config: false, schedules: false, tracks: false, requests: false };
     const markLoaded = (key: keyof typeof loadedFlags) => {
       loadedFlags = { ...loadedFlags, [key]: true };
@@ -452,7 +450,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubTracks();
       unsubRequests();
     };
-  }, [authReady]);
+  }, []);
 
   const hasCloudSchedules = firestoreSchedules.length > 0;
   const hasCloudTracks = firestoreTracks.length > 0;
@@ -1536,6 +1534,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const startLocalPreview = useCallback(
     (track?: Track) => {
+      if (!user || !isAdmin) return;
       const unlocked = studioSynth.unlock();
       if (unlocked) {
         setAudioUnlocked(true);
@@ -1550,13 +1549,20 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLocalPreviewTrack(tracks[0]);
       }
     },
-    [tracks]
+    [user, isAdmin, tracks]
   );
 
   const stopLocalPreview = useCallback(() => {
     setLocalPreviewTrack(null);
     setTrackElapsedSec(0);
   }, []);
+
+  useEffect(() => {
+    if (!isAdmin && localPreviewTrack) {
+      setLocalPreviewTrack(null);
+      setTrackElapsedSec(0);
+    }
+  }, [isAdmin, localPreviewTrack]);
 
   const signInAdmin = useCallback(async () => {
     setAuthLoading(true);

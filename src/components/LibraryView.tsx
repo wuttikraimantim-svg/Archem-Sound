@@ -501,18 +501,20 @@ export const LibraryView: React.FC = () => {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => (isPreviewing ? stopLocalPreview() : startLocalPreview(track))}
-                    title={isPreviewing ? 'หยุดฟังตัวอย่าง' : 'ฟังตัวอย่าง'}
-                    className={`p-2.5 rounded-lg shrink-0 transition-colors ${
-                      isPreviewing
-                        ? 'bg-zinc-100 text-zinc-950'
-                        : 'bg-zinc-700 text-zinc-100 hover:bg-zinc-600'
-                    }`}
-                  >
-                    {isPreviewing ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => (isPreviewing ? stopLocalPreview() : startLocalPreview(track))}
+                      title={isPreviewing ? 'หยุดฟังตัวอย่าง' : 'ฟังตัวอย่าง'}
+                      className={`p-2.5 rounded-lg shrink-0 transition-colors ${
+                        isPreviewing
+                          ? 'bg-zinc-100 text-zinc-950'
+                          : 'bg-zinc-700 text-zinc-100 hover:bg-zinc-600'
+                      }`}
+                    >
+                      {isPreviewing ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -536,8 +538,12 @@ export const LibraryView: React.FC = () => {
                   <th className="py-3 px-4 font-medium">เพลง / ศิลปิน</th>
                   <th className="py-3 px-4 font-medium">จำนวนครั้งที่เปิดซ้ำ</th>
                   <th className="py-3 px-4 font-medium">แหล่งเสียง</th>
-                  <th className="py-3 px-4 font-medium text-right">ความยาว</th>
-                  <th className="py-3 px-6 font-medium text-right">ฟังตัวอย่าง</th>
+                  <th className={`py-3 font-medium text-right ${isAdmin ? 'px-4' : 'pl-4 pr-6'}`}>
+                    ความยาว
+                  </th>
+                  {isAdmin && (
+                    <th className="py-3 px-6 font-medium text-right">ฟังตัวอย่าง / จัดการ</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-700/60 text-sm">
@@ -793,60 +799,66 @@ export const LibraryView: React.FC = () => {
                         {sourceLabel(track.sourceType)}
                       </td>
 
-                      <td className="py-3.5 px-4 text-right font-mono text-xs tabular-nums text-zinc-400 whitespace-nowrap">
+                      <td
+                        className={`py-3.5 text-right font-mono text-xs tabular-nums text-zinc-400 whitespace-nowrap ${
+                          isAdmin ? 'px-4' : 'pl-4 pr-6'
+                        }`}
+                      >
                         {formatDuration(track.durationSec)}
                       </td>
 
-                      <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              isPreviewing ? stopLocalPreview() : startLocalPreview(track)
-                            }
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                              isPreviewing
-                                ? 'bg-zinc-100 text-zinc-950'
-                                : 'bg-zinc-700 text-zinc-100 hover:bg-zinc-600'
-                            }`}
-                          >
-                            {isPreviewing ? (
+                      {isAdmin && (
+                        <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isPreviewing ? stopLocalPreview() : startLocalPreview(track)
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                                isPreviewing
+                                  ? 'bg-zinc-100 text-zinc-950'
+                                  : 'bg-zinc-700 text-zinc-100 hover:bg-zinc-600'
+                              }`}
+                            >
+                              {isPreviewing ? (
+                                <>
+                                  <Square className="w-3 h-3" />
+                                  หยุดทดสอบ
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3 h-3" />
+                                  ทดสอบเล่น
+                                </>
+                              )}
+                            </button>
+
+                            {!track.isBuiltInFallback && (
                               <>
-                                <Square className="w-3 h-3" />
-                                หยุดทดสอบ
-                              </>
-                            ) : (
-                              <>
-                                <Play className="w-3 h-3" />
-                                ทดสอบเล่น
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEdit(track)}
+                                  aria-label="แก้ไขเพลง"
+                                  title="แก้ไขข้อมูลเพลง"
+                                  className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-700 rounded-lg transition-colors"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteTrack(track.id)}
+                                  aria-label="ลบเพลง"
+                                  title="ลบออกจากคลัง"
+                                  className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-rose-500/15 rounded-lg transition-colors"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </>
                             )}
-                          </button>
-
-                          {isAdmin && !track.isBuiltInFallback && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEdit(track)}
-                                aria-label="แก้ไขเพลง"
-                                title="แก้ไขข้อมูลเพลง"
-                                className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-700 rounded-lg transition-colors"
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void deleteTrack(track.id)}
-                                aria-label="ลบเพลง"
-                                title="ลบออกจากคลัง"
-                                className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-rose-500/15 rounded-lg transition-colors"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

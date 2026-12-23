@@ -221,25 +221,26 @@ export const NowPlayingDeck: React.FC = () => {
                   </span>
                 )}
 
-                {onAirReason === 'local_preview' ? (
-                  <button
-                    type="button"
-                    onClick={stopLocalPreview}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-950 bg-zinc-100 hover:bg-white rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    <span>หยุดทดสอบเสียง</span>
-                  </button>
-                ) : !isOnAir && systemActive ? (
-                  <button
-                    type="button"
-                    onClick={() => startLocalPreview()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-100 bg-zinc-700 hover:bg-zinc-600 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    <span>ทดสอบเปิดเพลง</span>
-                  </button>
-                ) : null}
+                {isAdmin &&
+                  (onAirReason === 'local_preview' ? (
+                    <button
+                      type="button"
+                      onClick={stopLocalPreview}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-950 bg-zinc-100 hover:bg-white rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>หยุดทดสอบเสียง</span>
+                    </button>
+                  ) : !isOnAir && systemActive ? (
+                    <button
+                      type="button"
+                      onClick={() => startLocalPreview()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-100 bg-zinc-700 hover:bg-zinc-600 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>ทดสอบเปิดเพลง</span>
+                    </button>
+                  ) : null)}
 
                 {isAdmin && isOnAir && onAirReason !== 'local_preview' && (
                   <button

@@ -602,8 +602,8 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                   }
                   clearErrorTimer();
                 } else if (event.data === pausedCode) {
+                  // Non-stop automated broadcast: do not permanently freeze on unexpected OS/network pauses
                   if (hasPlayedActiveRef.current) {
-                    userPausedRef.current = true;
                     bufferingSinceRef.current = null;
                     setShowBufferingHint(false);
                   }
@@ -621,22 +621,46 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                   }
                 }
               },
-              onError: () => {
+              onError: (event) => {
                 if (cancelled) return;
                 const badId = deckVideoIdRef.current[deckIdx];
-                if (badId) {
-                  failedVideoIdsRef.current.add(badId);
-                  setVideoStatus(badId, 'error');
-                }
+                const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+                const isPermanentCode =
+                  event.data === 2 ||
+                  event.data === 100 ||
+                  event.data === 101 ||
+                  event.data === 150;
+
                 clearDeckWarmTimer(deckIdx);
                 deckPrewarmingRef.current[deckIdx] = false;
                 deckPrewarmedRef.current[deckIdx] = false;
 
+                if (isOfflineNow) {
+                  if (badId) setVideoStatus(badId, 'loading');
+                  return;
+                }
+
+                if (badId && isPermanentCode) {
+                  failedVideoIdsRef.current.add(badId);
+                  setVideoStatus(badId, 'error');
+                } else if (badId) {
+                  setVideoStatus(badId, 'loading');
+                }
+
                 if (deckIdx === activeDeckRef.current && !prewarmOnlyRef.current) {
                   clearErrorTimer();
-                  errorTimerRef.current = window.setTimeout(() => {
-                    if (!cancelled) fireEndedOnce();
-                  }, 1000);
+                  if (!isPermanentCode && nudgeStageRef.current < 2) {
+                    // Transient player error: retry once cleanly before skipping
+                    nudgeStageRef.current += 1;
+                    errorTimerRef.current = window.setTimeout(() => {
+                      if (cancelled || !badId) return;
+                      loadActiveDeck(deckIdx, badId);
+                    }, 1500);
+                  } else {
+                    errorTimerRef.current = window.setTimeout(() => {
+                      if (!cancelled) fireEndedOnce();
+                    }, 1000);
+                  }
                 }
               },
             },
@@ -831,6 +855,15 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
       const now = Date.now();
       const sinceLoadMs = now - trackLoadedAtRef.current;
       const stalledMs = now - lastProgressAtRef.current;
+      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+      if (!isOnline) {
+        // Hold current song instead of skipping through the queue during a brief Wi-Fi drop
+        lastProgressAtRef.current = now;
+        if (bufferingSinceRef.current === null) bufferingSinceRef.current = now;
+        setShowBufferingHint(true);
+        return;
+      }
 
       if (state === bufferingCode) {
         if (bufferingSinceRef.current === null) bufferingSinceRef.current = now;
@@ -847,8 +880,12 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
         onAutoplayBlockedRef.current?.(true);
       }
 
-      if (state === bufferingCode || (!userPausedRef.current && stalledMs > 7000)) {
-        if (stalledMs > 7000 && nudgeStageRef.current === 0) {
+      if (
+        state === bufferingCode ||
+        (hasPlayedActiveRef.current && state === pausedCode && stalledMs > 3000) ||
+        (!userPausedRef.current && stalledMs > 7000)
+      ) {
+        if (stalledMs > 3000 && nudgeStageRef.current === 0) {
           nudgeStageRef.current = 1;
           try {
             applyActiveVolume(player);
@@ -874,13 +911,53 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
           } catch {
             // ignore
           }
-        } else if (stalledMs > 22000) {
+        } else if (stalledMs > 24000) {
           fireEndedOnce();
         }
       }
     }, 1000);
 
-    return () => window.clearInterval(interval);
+    const handleReconnectOrFocus = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (document.visibilityState === 'hidden') return;
+      failedVideoIdsRef.current.clear();
+      nudgeStageRef.current = 0;
+      lastProgressAtRef.current = Date.now();
+      bufferingSinceRef.current = null;
+
+      if (!prewarmOnlyRef.current && currentVideoIdRef.current) {
+        const activeIdx = activeDeckRef.current;
+        const player = playersRef.current[activeIdx];
+        if (deckReadyRef.current[activeIdx] && player) {
+          try {
+            const states = ytRef.current?.PlayerState;
+            const st = player.getPlayerState?.();
+            if (st !== (states?.PLAYING ?? 1)) {
+              applyActiveVolume(player);
+              player.setPlaybackQuality?.('tiny');
+              if (lastKnownTimeRef.current > 1 && player.seekTo) {
+                player.seekTo(lastKnownTimeRef.current, true);
+              }
+              player.playVideo?.();
+            }
+          } catch {
+            // ignore
+          }
+        } else if (!apiReadyRef.current) {
+          setApiRetryTick((n) => n + 1);
+        }
+      }
+      syncPoolAssignments();
+    };
+
+    window.addEventListener('online', handleReconnectOrFocus);
+    document.addEventListener('visibilitychange', handleReconnectOrFocus);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('online', handleReconnectOrFocus);
+      document.removeEventListener('visibilitychange', handleReconnectOrFocus);
+    };
   }, []);
 
   // Volume / mute updates only affect active deck and never interrupt playback

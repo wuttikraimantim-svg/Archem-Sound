@@ -349,6 +349,11 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    let retryTimer: number | null = null;
+    let retryCount = 0;
+    let unsubs: Array<() => void> = [];
+
     let loadedFlags = { config: false, schedules: false, tracks: false, requests: false };
     const markLoaded = (key: keyof typeof loadedFlags) => {
       loadedFlags = { ...loadedFlags, [key]: true };
@@ -362,93 +367,147 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     };
 
-    const unsubConfig = onSnapshot(
-      doc(db, 'stationConfig', 'main'),
-      (snap) => {
-        if (snap.exists()) {
-          setHasCloudConfig(true);
-          setStationConfig({
-            ...DEFAULT_STATION_CONFIG,
-            ...(snap.data() as Partial<StationConfig>),
+    const scheduleReconnect = () => {
+      if (disposed || retryTimer !== null || retryCount >= 5) return;
+      retryCount += 1;
+      const delayMs = Math.min(15000, 1800 * retryCount);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (!disposed) {
+          subscribeAll();
+        }
+      }, delayMs);
+    };
+
+    const cleanupSubs = () => {
+      unsubs.forEach((fn) => fn());
+      unsubs = [];
+    };
+
+    const subscribeAll = () => {
+      cleanupSubs();
+
+      const unsubConfig = onSnapshot(
+        doc(db, 'stationConfig', 'main'),
+        (snap) => {
+          retryCount = 0;
+          if (snap.exists()) {
+            setHasCloudConfig(true);
+            setStationConfig({
+              ...DEFAULT_STATION_CONFIG,
+              ...(snap.data() as Partial<StationConfig>),
+            });
+          } else {
+            setHasCloudConfig(false);
+            setStationConfig(DEFAULT_STATION_CONFIG);
+          }
+          markLoaded('config');
+        },
+        (err) => {
+          console.error('stationConfig listener error:', err);
+          markLoaded('config');
+          scheduleReconnect();
+        }
+      );
+
+      const schedulesQuery = query(collection(db, 'schedules'), limit(50));
+      const unsubSchedules = onSnapshot(
+        schedulesQuery,
+        (snap) => {
+          retryCount = 0;
+          const items: Schedule[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Schedule, 'id'>),
+          }));
+          items.sort((a, b) => a.startTime.localeCompare(b.startTime));
+          setFirestoreSchedules(items);
+          markLoaded('schedules');
+        },
+        (err) => {
+          console.error('schedules listener error:', err);
+          markLoaded('schedules');
+          scheduleReconnect();
+        }
+      );
+
+      const tracksQuery = query(collection(db, 'tracks'), limit(50));
+      const unsubTracks = onSnapshot(
+        tracksQuery,
+        (snap) => {
+          retryCount = 0;
+          const items: Track[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Track, 'id'>),
+          }));
+          items.sort((a, b) => {
+            const orderA = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+            const orderB = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+            if (orderA !== orderB) return orderA - orderB;
+            const timeA = a.createdAt?.toMillis?.() ?? 0;
+            const timeB = b.createdAt?.toMillis?.() ?? 0;
+            return timeA - timeB;
           });
-        } else {
-          setHasCloudConfig(false);
-          setStationConfig(DEFAULT_STATION_CONFIG);
+          setFirestoreTracks(items);
+          setLocalRotationIds(null);
+          try {
+            window.localStorage.removeItem('tempocast_local_rotation_v1');
+          } catch {
+            // ignore
+          }
+          markLoaded('tracks');
+        },
+        (err) => {
+          console.error('tracks listener error:', err);
+          markLoaded('tracks');
+          scheduleReconnect();
         }
-        markLoaded('config');
-      },
-      (err) => {
-        console.error('stationConfig listener error:', err);
-        markLoaded('config');
+      );
+
+      const requestsQuery = query(
+        collection(db, 'songRequests'),
+        orderBy('createdAt', 'desc'),
+        limit(60)
+      );
+      const unsubRequests = onSnapshot(
+        requestsQuery,
+        (snap) => {
+          retryCount = 0;
+          const items: SongRequest[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SongRequest, 'id'>),
+          }));
+          setSongRequests(items);
+          markLoaded('requests');
+        },
+        (err) => {
+          console.error('songRequests listener error:', err);
+          markLoaded('requests');
+          scheduleReconnect();
+        }
+      );
+
+      unsubs = [unsubConfig, unsubSchedules, unsubTracks, unsubRequests];
+    };
+
+    subscribeAll();
+
+    const handleOnline = () => {
+      retryCount = 0;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
-    );
-
-    const schedulesQuery = query(collection(db, 'schedules'), limit(50));
-    const unsubSchedules = onSnapshot(
-      schedulesQuery,
-      (snap) => {
-        const items: Schedule[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Schedule, 'id'>),
-        }));
-        items.sort((a, b) => a.startTime.localeCompare(b.startTime));
-        setFirestoreSchedules(items);
-        markLoaded('schedules');
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'schedules')
-    );
-
-    const tracksQuery = query(collection(db, 'tracks'), limit(50));
-    const unsubTracks = onSnapshot(
-      tracksQuery,
-      (snap) => {
-        const items: Track[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Track, 'id'>),
-        }));
-        items.sort((a, b) => {
-          const orderA = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
-          const orderB = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
-          if (orderA !== orderB) return orderA - orderB;
-          const timeA = a.createdAt?.toMillis?.() ?? 0;
-          const timeB = b.createdAt?.toMillis?.() ?? 0;
-          return timeA - timeB;
-        });
-        setFirestoreTracks(items);
-        setLocalRotationIds(null);
-        try {
-          window.localStorage.removeItem('tempocast_local_rotation_v1');
-        } catch {
-          // ignore
-        }
-        markLoaded('tracks');
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'tracks')
-    );
-
-    const requestsQuery = query(
-      collection(db, 'songRequests'),
-      orderBy('createdAt', 'desc'),
-      limit(60)
-    );
-    const unsubRequests = onSnapshot(
-      requestsQuery,
-      (snap) => {
-        const items: SongRequest[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<SongRequest, 'id'>),
-        }));
-        setSongRequests(items);
-        markLoaded('requests');
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'songRequests')
-    );
+      subscribeAll();
+    };
+    window.addEventListener('online', handleOnline);
 
     return () => {
-      unsubConfig();
-      unsubSchedules();
-      unsubTracks();
-      unsubRequests();
+      disposed = true;
+      window.removeEventListener('online', handleOnline);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      cleanupSubs();
     };
   }, []);
 
@@ -1145,28 +1204,59 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       audioEl.preload = 'auto';
       audioEl.setAttribute('playsinline', 'true');
 
-      const scheduleStallRecovery = () => {
-        if (stallTimer !== null || skipTimer !== null) return;
-        stallTimer = window.setTimeout(() => {
-          stallTimer = null;
-          if (!audioEl.paused) {
-            const resumeAt = audioEl.currentTime || 0;
-            try {
-              audioEl.load();
-              if (resumeAt > 1 && Number.isFinite(audioEl.duration)) {
-                audioEl.currentTime = resumeAt;
+      let cancelled = false;
+      const sourceKey = currentMedia.sourceValue;
+      let lastKnownAudioTime = 0;
+
+      const reloadAndResumeAt = (resumeAt: number) => {
+        try {
+          audioEl.load();
+          if (resumeAt > 1) {
+            const onMeta = () => {
+              if (cancelled) return;
+              if (Number.isFinite(audioEl.duration) && resumeAt < audioEl.duration - 1) {
+                try {
+                  audioEl.currentTime = resumeAt;
+                } catch {
+                  // ignore seek error on live streams
+                }
               }
               void audioEl.play().catch(() => undefined);
-            } catch {
-              // ignore retry failure
-            }
+            };
+            audioEl.addEventListener('loadedmetadata', onMeta, { once: true });
+          } else {
+            void audioEl.play().catch(() => undefined);
           }
+        } catch {
+          // ignore retry failure
+        }
+      };
+
+      const scheduleStallRecovery = () => {
+        if (stallTimer !== null || skipTimer !== null) return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        stallTimer = window.setTimeout(() => {
+          stallTimer = null;
+          if (cancelled || audioEl.paused) return;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+          reloadAndResumeAt(lastKnownAudioTime || audioEl.currentTime || 0);
         }, 9000);
         skipTimer = window.setTimeout(() => {
           skipTimer = null;
+          if (cancelled) return;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) return;
           handleMediaEndedRef.current();
-        }, 22000);
+        }, 24000);
       };
+
+      const handleAudioOnline = () => {
+        if (cancelled) return;
+        clearAudioTimers();
+        if (audioEl.src && (audioEl.paused || audioEl.readyState < 3)) {
+          reloadAndResumeAt(lastKnownAudioTime || audioEl.currentTime || 0);
+        }
+      };
+      window.addEventListener('online', handleAudioOnline);
 
       audioEl.onended = () => {
         clearAudioTimers();
@@ -1181,20 +1271,23 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       audioEl.onstalled = scheduleStallRecovery;
       audioEl.ontimeupdate = () => {
         clearAudioTimers();
-        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 5
-          ? Math.round(audioEl.duration)
-          : 0;
-        reportMediaProgress(Math.floor(audioEl.currentTime || 0), dur);
+        const cur = audioEl.currentTime || 0;
+        if (cur > 0) lastKnownAudioTime = cur;
+        const dur =
+          Number.isFinite(audioEl.duration) && audioEl.duration > 5
+            ? Math.round(audioEl.duration)
+            : 0;
+        reportMediaProgress(Math.floor(cur), dur);
       };
       audioEl.onerror = () => {
         clearAudioTimers();
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         errorTimer = window.setTimeout(() => {
-          handleMediaEndedRef.current();
+          if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine)) {
+            handleMediaEndedRef.current();
+          }
         }, 1600);
       };
-
-      let cancelled = false;
-      const sourceKey = currentMedia.sourceValue;
 
       const startPlayback = (resolvedSrc: string) => {
         if (cancelled) return;
@@ -1202,6 +1295,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
           activeAudioSourceKeyRef.current = sourceKey;
           audioEl.src = resolvedSrc;
           audioEl.currentTime = 0;
+          lastKnownAudioTime = 0;
         }
         audioEl.volume = effectiveVolRef.current;
         void audioEl
@@ -1254,6 +1348,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return () => {
         cancelled = true;
         clearAudioTimers();
+        window.removeEventListener('online', handleAudioOnline);
         audioEl.onwaiting = null;
         audioEl.onstalled = null;
         audioEl.onerror = null;

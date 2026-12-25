@@ -415,10 +415,25 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         schedulesQuery,
         (snap) => {
           retryCount = 0;
-          const items: Schedule[] = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<Schedule, 'id'>),
-          }));
+          const items: Schedule[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as Partial<Omit<Schedule, 'id'>>;
+              return {
+                id: d.id,
+                title: typeof raw.title === 'string' ? raw.title : 'ช่วงเวลาเปิดเพลง',
+                days: Array.isArray(raw.days)
+                  ? raw.days.filter((day): day is number => typeof day === 'number' && day >= 0 && day <= 6)
+                  : [],
+                startTime: typeof raw.startTime === 'string' ? raw.startTime : '00:00',
+                endTime: typeof raw.endTime === 'string' ? raw.endTime : '00:00',
+                playlistMode: raw.playlistMode ?? 'requests_first',
+                trackId: typeof raw.trackId === 'string' ? raw.trackId : '',
+                enabled: Boolean(raw.enabled),
+                createdAt: raw.createdAt,
+                updatedAt: raw.updatedAt,
+                createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : '',
+              };
+            });
           items.sort((a, b) => a.startTime.localeCompare(b.startTime));
           setFirestoreSchedules(items);
           markLoaded('schedules');

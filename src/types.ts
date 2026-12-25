@@ -171,7 +171,11 @@ export const DAY_LABELS_FULL: Record<number, string> = {
 };
 
 export function formatDaysThai(days: number[]): string {
-  const unique = [...new Set(days)].sort((a, b) => a - b);
+  const safeDays = Array.isArray(days)
+    ? days.filter((d) => typeof d === 'number' && d >= 0 && d <= 6)
+    : [];
+  const unique = [...new Set(safeDays)].sort((a, b) => a - b);
+  if (unique.length === 0) return '-';
   if (unique.length === 7) return 'ทุกวัน';
   if (
     unique.length === 5 &&

@@ -14,6 +14,7 @@ export interface NextSlotState {
 }
 
 export function timeToMinutes(hhmm: string): number {
+  if (typeof hhmm !== 'string' || !hhmm.includes(':')) return 0;
   const [hStr, mStr] = hhmm.split(':');
   const h = Number(hStr);
   const m = Number(mStr);
@@ -42,13 +43,14 @@ export function evaluateSchedules(
   next: NextSlotState | null;
   todaySlots: Schedule[];
 } {
-  const enabled = schedules.filter((s) => s.enabled);
+  const safeSchedules = Array.isArray(schedules) ? schedules : [];
+  const enabled = safeSchedules.filter((s) => Boolean(s?.enabled) && Array.isArray(s?.days));
   const currentDay = now.getDay();
   const currentSecOfDay =
     now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
 
-  const todaySlots = schedules
-    .filter((s) => s.days.includes(currentDay))
+  const todaySlots = safeSchedules
+    .filter((s) => Array.isArray(s?.days) && s.days.includes(currentDay))
     .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
 
   let active: ActiveSlotState | null = null;
@@ -113,8 +115,10 @@ export function findOverlappingSchedule(
   const cEnd = timeToMinutes(candidate.endTime);
   if (cEnd <= cStart) return null;
 
+  if (!Array.isArray(candidate.days)) return null;
   for (const s of existingSchedules) {
     if (candidate.id && s.id === candidate.id) continue;
+    if (!Array.isArray(s?.days)) continue;
     const sharesDay = candidate.days.some((d) => s.days.includes(d));
     if (!sharesDay) continue;
     const sStart = timeToMinutes(s.startTime);

@@ -30,8 +30,8 @@ export const WeeklyScheduleView: React.FC = () => {
         {WEEK_ORDER.map((dayNum) => {
           const isToday = dayNum === today;
           const daySchedules = schedules
-            .filter((s) => s.days.includes(dayNum))
-            .sort((a, b) => a.startTime.localeCompare(b.startTime));
+            .filter((s) => Array.isArray(s?.days) && s.days.includes(dayNum))
+            .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
 
           return (
             <div
